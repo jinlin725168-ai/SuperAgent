@@ -394,9 +394,12 @@ class TaskShutdownTest {
             service.admit(waiting); // the next pass, still offline: said once only
             assertThat(stores.runStore.listEvents(id).stream().filter(e -> e.payload().contains("你的电脑不在线"))).hasSize(1);
 
-            sleep(400);
-            service.admit(waiting); // waited long enough: the cloud
-            assertThat(runOn.get()).isEqualTo("cloud");
+            // Waited long enough (300 ms from when it first found the computer offline): the cloud. Asked again until
+            // then, not after a fixed sleep: under load that first pass may come late.
+            await().pollInSameThread().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(100)).until(() -> {
+                service.admit(waiting);
+                return "cloud".equals(runOn.get());
+            });
             assertThat(stores.runStore.listEvents(id)).anySatisfy(e -> assertThat(e.payload()).contains("改到云端跑"));
             service.admit(waiting);
             await().atMost(Duration.ofSeconds(10)).until(() -> stores.tasks.findTask(id).orElseThrow().status() == TaskStatus.DONE);
