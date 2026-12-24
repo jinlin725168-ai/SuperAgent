@@ -265,6 +265,8 @@ function employeeState(c) {
   if (isMessaging(c)) {
     if (c.authorized) { say(L("conn.feishuLinked")); return td; }
     say(c.setUp === false ? L("conn.notSetUp") : L("conn.autoLink"), true);
+    // Phone matching didn't link them: the code they send the bot ("换一个" in the next column renews it).
+    if (c.setUp !== false && c.bindCode) td.appendChild(bindHint(c));
     return td;
   }
   if (part !== c) { // the merged row's own authorization (Feishu docs)
@@ -470,6 +472,17 @@ function connState(c) {
   return "ready";
 }
 
+/** "Send the company bot: 绑定 XXXX" — how a person links their messaging account when phone matching didn't. */
+function bindHint(c) {
+  const hint = document.createElement("div");
+  hint.className = "conn-bind";
+  hint.append(document.createTextNode(L(c.kind === "dingtalk" ? "conn.bindHintDingtalk" : c.kind === "wecom" ? "conn.bindHintWecom" : "conn.bindHint") + " "));
+  const code = document.createElement("code");
+  code.textContent = L("conn.bindWord") + " " + c.bindCode;
+  hint.appendChild(code);
+  return hint;
+}
+
 /** The viewer's own authorization for one connector, with what they can do about it. */
 function myAuthorization(c) {
   const box = document.createElement("div");
@@ -487,13 +500,7 @@ function myAuthorization(c) {
   if (isMessaging(c)) {
     if (c.authorized) { text(L("conn.feishuLinked")); return box; }
     if (c.bindCode) {
-      const hint = document.createElement("span");
-      hint.className = "conn-bind";
-      hint.append(document.createTextNode(L(c.kind === "dingtalk" ? "conn.bindHintDingtalk" : c.kind === "wecom" ? "conn.bindHintWecom" : "conn.bindHint") + " "));
-      const code = document.createElement("code");
-      code.textContent = L("conn.bindWord") + " " + c.bindCode;
-      hint.appendChild(code);
-      box.append(hint, linkBtn(L("conn.newCode"), () => newBindCode(c)));
+      box.append(bindHint(c), linkBtn(L("conn.newCode"), () => newBindCode(c)));
     } else {
       text(L("conn.autoLink"), true);
       box.appendChild(linkBtn(L("conn.getCode"), () => newBindCode(c)));
