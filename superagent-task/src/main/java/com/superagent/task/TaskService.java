@@ -2963,7 +2963,8 @@ public class TaskService implements TaskRecovery, com.superagent.core.process.Ru
         if (task.workspaceDir() == null || task.workspaceDir().isBlank()) {
             return UUID.randomUUID().toString();
         }
-        return Path.of(task.workspaceDir()).getFileName().toString();
+        // The dir may sit on a Worker (worker:<id>:/path): take the name of its root there, not of the whole reference.
+        return Path.of(com.superagent.core.workspace.WorkspaceRef.of(task.workspaceDir()).root()).getFileName().toString();
     }
 
     /**

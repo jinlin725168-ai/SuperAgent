@@ -816,6 +816,36 @@ class TaskServiceTest {
     }
 
     @Test
+    void aTaskWhoseWorkspaceSatOnAWorkerIsStillRecoveredOntoItsOwnSession() {
+        InMemoryTaskStore tasks = new InMemoryTaskStore();
+        InMemoryTaskPhaseStore phases = new InMemoryTaskPhaseStore();
+        InMemoryTaskRunStateStore runStates = new InMemoryTaskRunStateStore();
+        InMemoryRunStore runStore = new InMemoryRunStore();
+        RecordingRunner runner = new RecordingRunner(0);
+        String root = System.getProperty("java.io.tmpdir") + "/sa-test-" + UUID.randomUUID();
+        TaskService service = new TaskService(tasks, phases, runStates, runStore, List.of(runner), IMAGES,
+                root, "", "", false, 5, "tester", null, null, null, null, null);
+        String id = service.create(brief("A")).id();
+        awaitStatus(tasks, id, "DONE");
+        String session = runner.calls.get(0).sessionId();
+
+        // The run sat on an embedded Worker, whose drive root makes the workspace a worker: reference, not a path.
+        String onAWorker = "worker:embedded:D:/work/acme/tester/tasks/" + session;
+        tasks.save(tasks.findTask(id).orElseThrow().withWorkspaceDir(onAWorker).started());
+        assertThat(service.list("tester")).extracting(com.superagent.api.task.TaskDto::sessionId)
+                .containsExactly(session); // was: InvalidPathException "Illegal char <:>"
+
+        // What the watchdog does with the stalled run: it resumes the conversation its workspace names.
+        TaskService restarted = new TaskService(tasks, phases, runStates, runStore, List.of(runner), IMAGES,
+                root, "", "", false, 5, "tester", null, null, null, null, null);
+        restarted.recover(id);
+        awaitStatus(tasks, id, "DONE");
+        assertThat(runner.calls.get(1).sessionId()).isEqualTo(session);
+        assertThat(runner.calls.get(1).resumeId()).isEqualTo(session); // --resume, not a fresh conversation
+        assertThat(runner.calls.get(1).workspaceDir()).isEqualTo(onAWorker);
+    }
+
+    @Test
     void steeringWaitsWhileAnotherTaskHoldsTheSession() {
         InMemoryTaskStore tasks = new InMemoryTaskStore();
         RecordingRunner runner = new RecordingRunner(2); // block task B's run
