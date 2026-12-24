@@ -1,5 +1,9 @@
 package com.superagent.platform.provider;
 
+import com.superagent.core.chat.AgentEvent;
+import com.superagent.core.chat.AgentEventSink;
+import com.superagent.core.chat.AgentEventType;
+import com.superagent.core.chat.AgentRunRequest;
 import com.superagent.core.chat.AgentRunner;
 import com.superagent.core.chat.AgentType;
 import com.superagent.core.chat.RunCredential;
@@ -7,10 +11,12 @@ import com.superagent.core.gateway.ModelRunLease;
 import com.superagent.core.gateway.ModelRunLeaseService;
 import com.superagent.core.usage.UsageContext;
 import com.superagent.core.usage.UsageRecorder;
+import com.superagent.core.worker.CliMachines;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -18,14 +24,18 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -128,6 +138,46 @@ class ModelCallSmallCallTest {
         assertThat(seen).singleElement().satisfies(s -> assertThat(s)
                 .contains("/model/openai/chat/completions", "auth=Bearer tok-kimi"));
         verify(runner, never()).run(any(), any(), any());
+    }
+
+    @Test
+    void withNoCompanyModelItIsAskedOnThePayersOwnComputerWithoutTools(@TempDir Path dir) {
+        AgentRunner runner = mock(AgentRunner.class);
+        when(runner.type()).thenReturn(AgentType.CODEX);
+        when(runner.runsOnOwnSignIn()).thenReturn(true);
+        doAnswer(i -> {
+            AgentRunRequest r = i.getArgument(0);
+            i.<AgentEventSink>getArgument(1).emit(new AgentEvent(r.sessionId(), null, 0, AgentEventType.RESULT,
+                    "yes", Instant.now()));
+            return null;
+        }).when(runner).run(any(), any(), any());
+        CliMachines machines = mock(CliMachines.class);
+        when(machines.ownScratchFor("alice")).thenReturn(Optional.of(
+                new CliMachines.Scratchspace(dir.toString(), "alice", List.of("codex"))));
+        ModelCall call = new ModelCall(List.of(runner), mock(ProviderService.class), mock(CredentialService.class));
+        call.setMachines(machines);
+
+        assertThat(call.ask(null, "is this hard?", 30,
+                new UsageContext("alice", UsageContext.SOURCE_SUPERAGENT, null, "task-1", null, null))).isEqualTo("yes");
+
+        ArgumentCaptor<AgentRunRequest> ran = ArgumentCaptor.forClass(AgentRunRequest.class);
+        verify(runner).run(ran.capture(), any(), any());
+        assertThat(ran.getValue()).extracting(AgentRunRequest::model, AgentRunRequest::credential,
+                AgentRunRequest::localAccount, AgentRunRequest::textOnly).containsExactly(null, null, true, true);
+    }
+
+    @Test
+    void withNoCompanyModelAndNoComputerItSaysWhatIsMissing() {
+        CliMachines machines = mock(CliMachines.class);
+        when(machines.ownScratchFor("alice")).thenReturn(Optional.empty());
+        ModelCall call = new ModelCall(List.of(), mock(ProviderService.class), mock(CredentialService.class));
+        call.setMachines(machines);
+
+        for (UsageContext paying : new UsageContext[]{
+                new UsageContext("alice", UsageContext.SOURCE_SUPERAGENT, null, null, null, null), null}) {
+            assertThatThrownBy(() -> call.ask(" ", "hi", 30, paying)).hasMessageContaining("公司没有可用的模型")
+                    .hasMessageNotContaining("null");
+        }
     }
 
     @Test

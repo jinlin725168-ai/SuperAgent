@@ -93,9 +93,13 @@ public class ModelCall {
 
     /**
      * The answer, or an exception saying why there is none (no CLI for the model, an error, silence, a timeout).
-     * {@code paying}: who the tokens go on (its cli is filled in here).
+     * {@code paying}: who the tokens go on (its cli is filled in here). {@code model} null: the company has none of its
+     * own, so it is asked on the payer's own computer.
      */
     public String ask(String model, String prompt, long timeoutSeconds, com.superagent.core.usage.UsageContext paying) {
+        if (model == null || model.isBlank()) {
+            return askWithoutCompanyModel(prompt, timeoutSeconds, paying);
+        }
         AgentType type = providers.cliFor(model).map(AgentType::fromString).filter(runners::containsKey)
                 .orElseThrow(() -> new IllegalStateException("No CLI can run " + model));
         String cli = type.cliName();
@@ -148,6 +152,25 @@ public class ModelCall {
         return runIn(scratch, type, model, prompt, timeoutSeconds, paying);
     }
 
+    private String askWithoutCompanyModel(String prompt, long timeoutSeconds,
+                                          com.superagent.core.usage.UsageContext paying) {
+        if (paying == null || paying.user() == null || paying.user().isBlank()) {
+            throw new IllegalStateException("公司没有可用的模型，请管理员先在系统设置里配置模型");
+        }
+        com.superagent.runtime.workspace.Scratch scratch;
+        try {
+            scratch = onTheirComputer(List.of(paying.user()));
+        } catch (IOException e) {
+            throw new IllegalStateException("公司没有可用的模型，要在你自己的电脑上跑，但" + e.getMessage(), e);
+        }
+        return runIn(scratch, AgentType.fromString(scratch.cli()), null, prompt, timeoutSeconds, paying);
+    }
+
+    private com.superagent.runtime.workspace.Scratch onTheirComputer(List<String> users) throws IOException {
+        return com.superagent.runtime.workspace.Scratch.openOnTheirComputer(machines, users, "ask-",
+                cli -> AgentRunner.onOwnSignIn(runners, cli));
+    }
+
     /**
      * The answer from a CLI on the own computer of the first of {@code users} with one online, on that CLI's own
      * sign-in and default model: for a company with no model of its own, whose work runs on its employees' computers.
@@ -156,8 +179,7 @@ public class ModelCall {
                                      com.superagent.core.usage.UsageContext paying) {
         com.superagent.runtime.workspace.Scratch scratch;
         try {
-            scratch = com.superagent.runtime.workspace.Scratch.openOnTheirComputer(machines, users, "ask-",
-                    cli -> AgentRunner.onOwnSignIn(runners, cli));
+            scratch = onTheirComputer(users);
         } catch (IOException e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
@@ -206,7 +228,9 @@ public class ModelCall {
                             type.cliName(), paying.messageId(), paying.step(), managedRunId);
             AgentRunRequest request = new AgentRunRequest(UUID.randomUUID().toString(), null, scratch.workspace(), prompt,
                     own ? null : model, List.of(), false, null, null, List.of(), null, runCredential);
-            runners.get(type).run(own ? request.onLocalAccount() : request,
+            runners.get(type).run(
+                    // The prompt may quote text nobody vetted: on someone's own computer the CLI is asked to run without tools.
+                    own ? request.asTextOnly().onLocalAccount() : request,
                     com.superagent.core.usage.UsageRecorder.tap(usage,
                             own && recorded != null ? recorded.onLocalAccount() : recorded, sink),
                     cancellation);
