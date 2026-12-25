@@ -212,7 +212,7 @@ function todoActions(n) {
   switch (n.kind) {
     case "confirm":
       if (n.linkType === "project") {
-        return [[L("todo.openProject"), () => openProjectById(n.linkId), true], ignore];
+        return [[L("todo.openProject"), () => openProjectFromTodo(n.linkId), true], ignore];
       }
       if (n.linkType === "requirement") {
         const [projectId, key] = String(n.linkId).split("|");
@@ -242,7 +242,7 @@ function todoActions(n) {
       return [[L("todo.viewResult"), async () => { await api.noticeAction(n.id, "done"); openTaskFromTodo(n.linkId); }, true], read];
     default:
       if (n.linkType === "project") {
-        return [[L("todo.openProject"), () => openProjectById(n.linkId), true], read];
+        return [[L("todo.openProject"), () => openProjectFromTodo(n.linkId), true], read];
       }
       if (n.linkType === "proxyconfirm") {
         return [[L("pc.revoke"), async () => {
@@ -263,6 +263,15 @@ async function confirmTaskFromTodo(taskId) {
     throw new Error((body && body.message) || L("tasks.steerFailed"));
   }
   showToast(L("todo.confirmed"), false);
+}
+
+/** Goes to the project; stays here and says so when the user can no longer see it. */
+async function openProjectFromTodo(projectId) {
+  if (!projectList.some(p => p.id === projectId)) await refreshProjects();
+  const project = projectList.find(p => p.id === projectId);
+  if (!project) throw new Error(L("todo.projectGone"));
+  setView("projects");
+  openProject(project);
 }
 
 function openTaskFromTodo(taskId) {
