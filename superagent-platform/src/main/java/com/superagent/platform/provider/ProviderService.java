@@ -607,7 +607,8 @@ public class ProviderService {
             return true;
         }
         if (!hasCheckCredential(p.providerKey())) return true;
-        return all ? refreshInference(p, java.time.Duration.ZERO) : refreshInference(p);
+        // "Every model" doesn't look at when each was last checked: a clock set back meanwhile would skip some.
+        return all ? sweepDue(p, m -> true, java.time.Duration.ZERO, java.time.Duration.ZERO) : refreshInference(p);
     }
 
     private boolean hasCheckCredential(String key) {
@@ -665,16 +666,6 @@ public class ProviderService {
         t.setDaemon(true);
         return t;
     });
-
-    /**
-     * Checks that each listed model answers, in parallel: those not checked within {@code freshEnough}. A round
-     * already running for this CLI isn't started twice.
-     */
-    boolean refreshInference(ModelProvider p, java.time.Duration freshEnough) {
-        Instant now = Instant.now();
-        return sweepDue(p, m -> m.inferCheckedAt() == null || !m.inferCheckedAt().plus(freshEnough).isAfter(now),
-                freshEnough, freshEnough);
-    }
 
     /**
      * {@code speechOk} / {@code speechFailing}: how long the speech engines' results on this key stay fresh; null
@@ -892,7 +883,7 @@ public class ProviderService {
         }).toList();
     }
 
-    private String toJson(List<ProviderModelDto> models) {
+    String toJson(List<ProviderModelDto> models) {
         try {
             return mapper.writeValueAsString(models);
         } catch (JsonProcessingException e) {
@@ -943,7 +934,7 @@ public class ProviderService {
                 .orElseThrow(() -> new IllegalStateException("Provider key no longer in catalogue: " + p.providerKey()));
     }
 
-    private List<ProviderModelDto> parseModels(String json) {
+    List<ProviderModelDto> parseModels(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
         }
