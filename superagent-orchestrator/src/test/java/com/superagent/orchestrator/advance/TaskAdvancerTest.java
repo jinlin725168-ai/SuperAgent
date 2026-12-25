@@ -11,20 +11,32 @@ import com.superagent.core.advancement.WaitKind;
 import com.superagent.core.advancement.WorkItem;
 import com.superagent.core.advancement.WorkItemType;
 import com.superagent.core.agent.AgentStore;
+import com.superagent.core.chat.AgentEvent;
+import com.superagent.core.chat.AgentEventSink;
+import com.superagent.core.chat.AgentEventType;
+import com.superagent.core.chat.AgentRunRequest;
+import com.superagent.core.chat.AgentRunner;
+import com.superagent.core.chat.AgentType;
 import com.superagent.core.notice.NoticeStore;
 import com.superagent.core.proxyconfirm.ConfirmType;
 import com.superagent.core.task.Task;
 import com.superagent.core.task.TaskAgentStore;
 import com.superagent.core.task.TaskSource;
 import com.superagent.core.task.TaskStatus;
+import com.superagent.core.worker.CliMachines;
 import com.superagent.orchestrator.ProxyConfirmService;
+import com.superagent.platform.provider.CredentialService;
 import com.superagent.platform.provider.ModelCall;
+import com.superagent.platform.provider.ProviderService;
 import com.superagent.platform.settings.SettingsService;
 import com.superagent.task.TaskService;
 import com.superagent.task.TaskService.WaitingTask;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -39,6 +51,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -98,8 +111,12 @@ class TaskAdvancerTest {
     private final Instant now = Instant.parse("2026-12-03T10:00:00Z");
 
     private TaskAdvancer advancer(int maxPerDay) {
+        return advancer(maxPerDay, "m", call);
+    }
+
+    private TaskAdvancer advancer(int maxPerDay, String defaultModel, ModelCall call) {
         SettingsService settings = mock(SettingsService.class);
-        when(settings.agentDefaultModel()).thenReturn("m");
+        when(settings.agentDefaultModel()).thenReturn(defaultModel);
         TaskAgentStore taskAgents = mock(TaskAgentStore.class);
         when(taskAgents.agentOf(any())).thenReturn(Optional.empty());
         AgentService agents = mock(AgentService.class);
@@ -148,6 +165,31 @@ class TaskAdvancerTest {
         modelSays("DECISION: APPROVE\nREASON: covers the brief");
         a.tick(now.plusSeconds(120)); // a new question on the same task is looked at afresh
         verify(tasks).answerFor(eq("t1"), eq("ada"), eq("q2"), eq(AdvancePrompts.APPROVE), anyString());
+    }
+
+    @Test
+    void aCompanyWithNoModelHasItAnsweredOnTheOwnersComputer(@TempDir Path dir) {
+        AgentRunner runner = mock(AgentRunner.class);
+        when(runner.type()).thenReturn(AgentType.CODEX);
+        when(runner.runsOnOwnSignIn()).thenReturn(true);
+        doAnswer(i -> {
+            AgentRunRequest r = i.getArgument(0);
+            i.<AgentEventSink>getArgument(1).emit(new AgentEvent(r.sessionId(), null, 0, AgentEventType.RESULT,
+                    "DECISION: ANSWER\nREASON: the brief says PDF\nANSWER:\nPDF", now));
+            return null;
+        }).when(runner).run(any(), any(), any());
+        CliMachines machines = mock(CliMachines.class);
+        when(machines.ownScratchFor("ada")).thenReturn(Optional.of(
+                new CliMachines.Scratchspace(dir.toString(), "ada", List.of("codex"))), Optional.empty());
+        ModelCall real = new ModelCall(List.of(runner), mock(ProviderService.class), mock(CredentialService.class));
+        ReflectionTestUtils.setField(real, "machines", machines);
+        TaskAdvancer a = advancer(50, null, real);
+        when(tasks.waitingTasks()).thenReturn(List.of(waiting("t1", WaitKind.QUESTION, "q1", null),
+                waiting("t2", WaitKind.QUESTION, "q1", null)));
+
+        a.tick(now);
+        verify(tasks).answerFor(eq("t1"), eq("ada"), eq("q1"), eq("PDF"), anyString());
+        assertThat(store.items.get("t2").lastReason()).contains("公司没有可用的模型", "电脑不在线"); // offline by then
     }
 
     @Test

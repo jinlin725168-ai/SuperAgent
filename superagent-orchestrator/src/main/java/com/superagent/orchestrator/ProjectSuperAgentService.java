@@ -106,8 +106,10 @@ public class ProjectSuperAgentService {
     private AgentMemoryService memory; // null in tests: no memory
     private CredentialService credentials; // null in tests: runs use the server's environment
     private ManagedRunFactory managedRuns;
+    private com.superagent.platform.provider.CliKeyPolicy cliKeyPolicy; // null in tests: no refusal
     private ModelRunLeaseService modelRunLeases;
     private com.superagent.core.proxyconfirm.ProxyConfirmGate proxyConfirm; // null in tests: channel writes need it
+    private com.superagent.platform.connector.ConnectorService connectors; // null in tests: no company connectors
 
     private com.superagent.core.worker.CliMachines machines; // null in tests: nobody's own computer to run on
 
@@ -121,6 +123,11 @@ public class ProjectSuperAgentService {
     @Autowired(required = false)
     void setProxyConfirm(com.superagent.core.proxyconfirm.ProxyConfirmGate proxyConfirm) {
         this.proxyConfirm = proxyConfirm;
+    }
+
+    @Autowired(required = false)
+    void setConnectors(com.superagent.platform.connector.ConnectorService connectors) {
+        this.connectors = connectors;
     }
 
     @Autowired(required = false)
@@ -144,6 +151,11 @@ public class ProjectSuperAgentService {
     }
 
     @Autowired(required = false)
+    void setCliKeyPolicy(com.superagent.platform.provider.CliKeyPolicy cliKeyPolicy) {
+        this.cliKeyPolicy = cliKeyPolicy;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setManagedRuns(ManagedRunFactory managedRuns) {
         this.managedRuns = managedRuns;
     }
@@ -276,6 +288,11 @@ public class ProjectSuperAgentService {
 
         boolean mayWrite = mayWrite(project, projectId, batch);
         Set<String> tools = mayWrite ? GRANT_TOOLS : READ_TOOLS;
+        // A round that may not act on the commands (unverified channel input) gets no connector tools either.
+        List<com.superagent.core.connector.McpServerSpec> connected =
+                connectors == null || !mayWrite ? List.of() : connectors.mcpServersFor(owner);
+        List<String> allowed = new java.util.ArrayList<>(allowedTools(tools));
+        allowed.addAll(com.superagent.platform.connector.ConnectorService.toolPatterns(connected));
         Set<String> tasksBefore = new java.util.HashSet<>(safeTaskIds(projectId));
         McpGrants.Grant grant = grants != null && grants.available()
                 ? grants.openChat(owner, lead.id(), session.id(), replyId, workspace, tools)
@@ -289,13 +306,19 @@ public class ProjectSuperAgentService {
                         RunAttribution.of(lead.id(), null, session.id(), null, null));
                 runCredential = managed.credential();
             }
+            if (cliKeyPolicy != null) {
+                cliKeyPolicy.check(cli, runCredential);
+            }
             String managedRunId = managed != null && managed.managed() ? managed.credential().id() : null;
             String context = projects.context(lead.id(), null).orElse(null);
-            String systemPrompt = join(AgentCharacters.systemPrompt(lead), context);
+            String connectorPrompt = connectors == null ? null : connectors.agentPrompt(owner, mayWrite);
+            String systemPrompt = join(join(AgentCharacters.systemPrompt(lead), context), connectorPrompt);
             String agentMemory = memory == null ? null : memory.read(lead);
             AgentRunRequest request = new AgentRunRequest(session.id(), agentSessionId, workspace,
-                    prompt(project, batch, mayWrite), model, allowedTools(tools), false,
-                    grant == null ? null : grants.mcpConfig(grant), systemPrompt, List.of(), agentMemory, runCredential);
+                    prompt(project, batch, mayWrite), model, allowed, false,
+                    grants == null ? null : grants.withConnectorProxies(grant == null ? null : grants.mcpConfig(grant),
+                            grant, connectors == null || !mayWrite ? List.of() : connectors.proxyTargets(owner)), systemPrompt,
+                    List.of(), agentMemory, runCredential);
             UsageContext used = new UsageContext(owner, UsageContext.SOURCE_BACKGROUND, lead.id(), null, session.id(),
                     cli, replyId, null, managedRunId);
             // On the owner's computer: their CLI's own sign-in and default model, the usage under their name.

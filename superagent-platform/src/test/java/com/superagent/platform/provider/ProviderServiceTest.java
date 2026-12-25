@@ -142,10 +142,12 @@ class ProviderServiceTest {
     private static final class FakeInference extends ProviderInferenceProbe {
         final Set<String> failing = new HashSet<>();
         boolean offline;
-        int calls;
+        volatile int calls;
         FakeInference() { super(new FakeProbe(true, true)); }
         @Override public void check(String key, String modelId, RunCredential credential) throws IOException {
-            calls++;
+            synchronized (this) {
+                calls++; // models are checked in parallel
+            }
             if (offline) {
                 throw new ProbeUnreachableException("无法连接 https://gateway（ConnectException）");
             }
@@ -478,6 +480,27 @@ class ProviderServiceTest {
         int calls = inference.calls;
         assertThat(service.refreshInference(store.findById(id).orElseThrow())).isTrue();
         assertThat(inference.calls).isEqualTo(calls);
+    }
+
+    @Test
+    void checkingEveryModelIncludesOneCheckedBeforeTheClockWasSetBack() {
+        InMemoryStore store = new InMemoryStore();
+        FakeFetcher fetcher = new FakeFetcher();
+        fetcher.models = List.of(new ProviderModelDto("claude-a", null, List.of(), null, "none", null, true));
+        FakeInference inference = new FakeInference();
+        ProviderService service = service(store, new FakeProbe(true, true), fetcher, inference);
+        String id = service.add("claude").id();
+        service.refreshModelsNow(id);
+        idle(service, id);
+        ModelProvider p = store.findById(id).orElseThrow();
+        java.time.Instant ahead = java.time.Instant.now().plusSeconds(3600);
+        ModelProvider checkedAhead = store.save(p.withModelsJson(service.toJson(
+                service.parseModels(p.modelsJson()).stream().map(m -> m.checked(true, null, ahead)).toList())));
+
+        int calls = inference.calls;
+        service.refreshInference(checkedAhead, true);
+
+        assertThat(inference.calls).isEqualTo(calls + 1);
     }
 
     @Test

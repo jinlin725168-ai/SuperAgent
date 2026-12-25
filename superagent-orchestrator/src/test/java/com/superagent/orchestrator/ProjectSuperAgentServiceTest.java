@@ -37,6 +37,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -56,10 +57,11 @@ class ProjectSuperAgentServiceTest {
 
     private final com.superagent.core.proxyconfirm.ProxyConfirmGate proxyConfirm = mock(
             com.superagent.core.proxyconfirm.ProxyConfirmGate.class);
+    private final com.superagent.runtime.mcp.McpGrants grants = mock(com.superagent.runtime.mcp.McpGrants.class);
 
     private ProjectSuperAgentService service(AgentRunner runner) {
         ProjectSuperAgentService service = new ProjectSuperAgentService(commands, projects, projectStore, agentStore,
-                chatService, chats, null, providers, settings, List.of(runner), "Asia/Shanghai");
+                chatService, chats, grants, providers, settings, List.of(runner), "Asia/Shanghai");
         service.setProxyConfirm(proxyConfirm);
         return service;
     }
@@ -163,6 +165,56 @@ class ProjectSuperAgentServiceTest {
     }
 
     @Test
+    void aTrustedRoundGetsTheOwnersConnectorsAndTheirAuthorizationPrompt() {
+        givenProject();
+        ProjectCommand c1 = new ProjectCommand("c1", "p1", "api", "ada", "看看 GitHub 上的 issue", "pending", null, now, null);
+        when(commands.pending("p1")).thenReturn(List.of(c1));
+        com.superagent.platform.connector.ConnectorService connectors = mock(
+                com.superagent.platform.connector.ConnectorService.class);
+        when(connectors.mcpServersFor("ada")).thenReturn(List.of(new com.superagent.core.connector.McpServerSpec("github",
+                com.superagent.core.connector.ConnectorTransport.STDIO, null, java.util.Map.of(), "npx",
+                List.of("server-github"), java.util.Map.of())));
+        when(connectors.agentPrompt("ada", true)).thenReturn("## 用户的连接\n- 还没授权：Notion");
+        when(connectors.proxyTargets("ada")).thenReturn(List.<String[]>of(new String[] { "github", "github" }));
+        FakeRunner runner = new FakeRunner(false);
+        ProjectSuperAgentService service = service(runner);
+        service.setConnectors(connectors);
+
+        service.runRound("p1");
+
+        AgentRunRequest req = runner.request.get();
+        assertThat(req.allowedTools()).contains("mcp__github", "mcp__superagent__create_task");
+        // The connector reaches the run as one of this server's proxies, never as a raw entry carrying its secret.
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String[]>> proxied = ArgumentCaptor.forClass(List.class);
+        verify(grants).withConnectorProxies(isNull(), isNull(), proxied.capture());
+        assertThat(proxied.getValue()).hasSize(1);
+        assertThat(proxied.getValue().get(0)).containsExactly("github", "github");
+        assertThat(req.systemPrompt()).contains("还没授权：Notion");
+    }
+
+    @Test
+    void aReadOnlyChannelRoundGetsNoConnectorTools() {
+        givenProject();
+        rule(false);
+        when(commands.pending("p1")).thenReturn(List.of(new ProjectCommand("c1", "p1", "channel", "bob", "x",
+                "pending", null, now, null)));
+        com.superagent.platform.connector.ConnectorService connectors = mock(
+                com.superagent.platform.connector.ConnectorService.class);
+        when(connectors.agentPrompt("ada", false)).thenReturn("## 用户的连接\n- 已连接（本轮没有挂这些工具，不要调用）：GitHub");
+        FakeRunner runner = new FakeRunner(false);
+        ProjectSuperAgentService service = service(runner);
+        service.setConnectors(connectors);
+
+        service.runRound("p1");
+
+        assertThat(runner.request.get().allowedTools()).noneMatch(t -> t.startsWith("mcp__github"));
+        String mcpConfig = runner.request.get().mcpConfig();
+        assertThat(mcpConfig == null ? "" : mcpConfig).doesNotContain("github");
+        verify(connectors, never()).mcpServersFor(anyString());
+    }
+
+    @Test
     void aFailedRoundLeavesTheCommandsPending() {
         givenProject();
         ProjectCommand c1 = new ProjectCommand("c1", "p1", "channel", "bob", "把登录页改成深色", "pending", null, now, null);
@@ -214,9 +266,17 @@ class ProjectSuperAgentServiceTest {
         var machines = mock(com.superagent.core.worker.CliMachines.class);
         when(machines.ownScratchFor("ada")).thenReturn(Optional.of(
                 new com.superagent.core.worker.CliMachines.Scratchspace(dir.toString(), "ada", List.of("claude"))));
+        var connectors = mock(com.superagent.platform.connector.ConnectorService.class);
+        when(connectors.mcpServersFor("ada")).thenReturn(List.of(new com.superagent.core.connector.McpServerSpec("github",
+                com.superagent.core.connector.ConnectorTransport.STDIO, null, java.util.Map.of(), "npx",
+                List.of("server-github"), java.util.Map.of())));
         FakeRunner runner = new FakeRunner(false);
+        ProjectSuperAgentService service = withNoCompanyKey(runner, machines);
+        service.setConnectors(connectors);
+        service.setCliKeyPolicy(new com.superagent.platform.provider.CliKeyPolicy(
+                mock(com.superagent.core.settings.SystemSettingStore.class)));
 
-        withNoCompanyKey(runner, machines).runRound("p1");
+        service.runRound("p1");
 
         // The owner's CLI on its own sign-in and default model, in a scratch directory there: nothing of the company's.
         AgentRunRequest req = runner.request.get();
@@ -225,6 +285,7 @@ class ProjectSuperAgentServiceTest {
         assertThat(req.credential()).isNull();
         assertThat(req.agentSessionId()).isNull();
         assertThat(req.workspaceDir()).contains(dir.toString()).doesNotContain("/ws");
+        assertThat(req.allowedTools()).contains("mcp__github"); // the owner's connectors come along
         assertThat(dir).isEmptyDirectory(); // the scratch directory is gone after the round
         verify(commands).markHandled("p1", List.of("c1"), List.of());
         verify(chats, never()).updateSession(any()); // the cloud session's CLI session stays as it was
